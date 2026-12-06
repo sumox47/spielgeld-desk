@@ -131,7 +131,7 @@ function renderAll() {
   const kv = [
     ["EIGENKAPITAL", nf(S.equity) + " €"], ["BRUTTO (NUR KURS)", sgn(S.life.gross) + " €"],
     ["NETTO ZUM START", sgn(net) + " €"], ["TRADES / RUNDEN", `${S.life.trades} / ${S.life.round_trips}`],
-    ["OFFEN", `${S.positions.length} · ${nf(exposure(S))} €`], ["START", new Date(S.started_at).toLocaleString("de-DE", { timeZone: "Europe/Berlin", hour12: false }).slice(0, 17)],
+    ["OFFEN", `${S.positions.length} · ${nf(exposure(S))} €`], ["START", new Date(S.started_at).toLocaleString("de-DE", { timeZone: "Europe/Berlin", hour12: false, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })],
   ];
   $("kv").innerHTML = kv.map(([k, v]) => `<div class="k">${k}</div><div class="v">${v}</div>`).join("");
   const loss = Math.max(0, S.daily.start_equity - S.equity), exp = exposure(S);
@@ -151,6 +151,12 @@ function renderAll() {
       <div class="meta"><span class="pill ${sg && sg.ok ? "on" : ""}">${warm}</span><span>30 s ${sg && sg.chg != null ? sgn(sg.chg, 3) : "—"} %</span><span>UNTER MITTEL ${sg && sg.dip != null ? nf(Math.max(0, sg.dip), 3) : "—"} %</span>${pos ? `<span class="up">POSITION OFFEN ${nf(pos.entry_total)} €</span>` : ""}</div></div>`;
   }).join("");
   $("sig-note").textContent = "ALLE 5 S";
+  $("strip").innerHTML = PAIRS.map((p) => {
+    const t = M.tick[p]; if (!t) return `<span>${p.slice(0, 3)} <small>warte …</small></span>`;
+    const sg = RT.signals[p]; const cls = M.prev[p] == null ? "" : t.last > M.prev[p] ? "up" : t.last < M.prev[p] ? "down" : "";
+    const lab = RT.tickI < CFG.WARMUP ? `AUFWÄRMEN ${RT.tickI}/${CFG.WARMUP}` : sg && sg.ok ? "SIGNAL KAUF" : "KEIN SIGNAL";
+    return `<span class="${sg && sg.ok && RT.tickI >= CFG.WARMUP ? "on" : ""}">${p.slice(0, 3)} <b class="${cls}">${nf(t.last, 2)}</b><small>${lab}</small></span>`;
+  }).join("");
   const [paused, why] = isPaused(S, now); $("reset-hint").textContent = paused || S.stopped ? why : "";
   feedCount();
   drawChart();

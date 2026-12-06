@@ -61,3 +61,8 @@ canvas{display:block;width:100%}
   .feedp{grid-row:span 4}
   #feed{max-height:760px;overflow:hidden}
 }
+#strip{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+#strip span{flex:1 1 150px;border:1px solid var(--line);padding:6px 8px;display:flex;justify-content:space-between;align-items:baseline;gap:6px;font-variant-numeric:tabular-nums}
+#strip b{font-size:16px;font-weight:normal}
+#strip small{font-size:10px;color:var(--g)}
+#strip .on{border-color:var(--grn)}#strip .on small{color:var(--grn)}
