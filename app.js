@@ -110,18 +110,29 @@ function feedCount() { $("feed-n").textContent = S.trades.length ? S.trades.leng
 
 // ---------- Anzeige ----------
 function status() {
-  const [paused, why] = isPaused(S, Date.now());
+  const now = Date.now();
+  const [paused, why] = isPaused(S, now);
   if (S.stopped) return ["GESTOPPT", "bad", why];
   if (paused) return ["PAUSE BIS 00:00", "bad", why];
   if (!M.leader) return ["ZWEITER TAB", "ok", "In einem anderen Tab läuft der Scalper schon."];
-  if (RT.tickI < CFG.WARMUP) return [`AUFWÄRMEN ${Math.max(0, (CFG.WARMUP - RT.tickI) * 5)} s`, "ok", ""];
-  return ["LÄUFT", "up", ""];
+  const left = Math.max(0, (CFG.WARMUP - RT.tickI) * 5);
+  if (RT.tickI < CFG.WARMUP) return [`AUFWÄRMEN NOCH ${left} s`, "ok", "Noch keine Trades. Der Scalper sammelt erst Kurse (40 Sekunden)."];
+  const btc = RT.signals["BTC/EUR"], eth = RT.signals["ETH/EUR"];
+  const chg = btc && btc.chg != null ? `BTC ${sgn(btc.chg, 3)} %` : "BTC —";
+  const chg2 = eth && eth.chg != null ? `ETH ${sgn(eth.chg, 3)} %` : "ETH —";
+  const resume = M.resumeAt && now - M.resumeAt < 10000 ? "Seite war im Hintergrund, mache weiter. " : "";
+  if (S.positions.length) return ["LÄUFT", "up", resume];
+  if ((btc && btc.ok) || (eth && eth.ok)) return ["SIGNAL: KAUF", "up", resume + "Signal erkannt, Order wird zum nächsten Tick geprüft."];
+  return ["WARTET AUF SIGNAL", "ok", resume + `Letzte Bewegung in 30 s: ${chg}, ${chg2}. Schwelle 0,02 %.`];
 }
 function renderAll() {
   const now = Date.now();
   $("clock").textContent = tB(now);
-  const live = M.wsOk && now - M.wsLast < 15000;
-  $("conn").innerHTML = `KRAKEN : <span class="${live ? "ok" : "bad"}">${live ? "LIVE" : "GETRENNT"}</span>`;
+  const wsLive = M.wsOk && now - M.wsLast < 15000;
+  const restLive = M.restLast && now - M.restLast < 15000;
+  const live = wsLive || restLive;
+  const src = wsLive ? "LIVE" : restLive ? "LIVE (REST)" : "GETRENNT";
+  $("conn").innerHTML = `KRAKEN : <span class="${live ? "ok" : "bad"}">${src}</span>`;
   const q = quotesNow(now); if (q) markEquity(S, q);
   const net = S.equity - CFG.START_CASH;
   const [st, cls] = status(); const stEl = $("status"); stEl.textContent = st; stEl.className = cls;
@@ -144,7 +155,7 @@ function renderAll() {
     const t = M.tick[p]; if (!t) return `<div class="srow"><div class="sym">${p.slice(0, 3)}</div><div class="meta">warte auf Kraken …</div></div>`;
     const sg = RT.signals[p]; const cls = M.prev[p] == null ? "" : t.last > M.prev[p] ? "up" : t.last < M.prev[p] ? "down" : "";
     const spread = (t.ask - t.bid) / ((t.ask + t.bid) / 2) * 100;
-    const warm = RT.tickI < CFG.WARMUP ? `AUFWÄRMEN ${RT.tickI}/${CFG.WARMUP}` : sg && sg.ok ? "SIGNAL: KAUF" : "SIGNAL: KEINES";
+    const warm = RT.tickI < CFG.WARMUP ? `AUFWÄRMEN ${RT.tickI}/${CFG.WARMUP}` : sg && sg.ok ? "SIGNAL: KAUF" : "WARTET AUF SIGNAL";
     const pos = S.positions.find((x) => x.pair === p);
     return `<div class="srow"><div class="sym">${p.slice(0, 3)}</div><div class="last ${cls}">${nf(t.last, 2)}</div>
       <div class="meta"><span>BID ${nf(t.bid, 2)}</span><span>ASK ${nf(t.ask, 2)}</span><span>SPREAD ${nf(spread, 3)} %</span><span>24H ${sgn(t.change_pct)} %</span></div>
@@ -154,10 +165,11 @@ function renderAll() {
   $("strip").innerHTML = PAIRS.map((p) => {
     const t = M.tick[p]; if (!t) return `<span>${p.slice(0, 3)} <small>warte …</small></span>`;
     const sg = RT.signals[p]; const cls = M.prev[p] == null ? "" : t.last > M.prev[p] ? "up" : t.last < M.prev[p] ? "down" : "";
-    const lab = RT.tickI < CFG.WARMUP ? `AUFWÄRMEN ${RT.tickI}/${CFG.WARMUP}` : sg && sg.ok ? "SIGNAL KAUF" : "KEIN SIGNAL";
+    const lab = RT.tickI < CFG.WARMUP ? `AUFWÄRMEN ${RT.tickI}/${CFG.WARMUP}` : sg && sg.ok ? "SIGNAL KAUF" : "WARTET AUF SIGNAL";
     return `<span class="${sg && sg.ok && RT.tickI >= CFG.WARMUP ? "on" : ""}">${p.slice(0, 3)} <b class="${cls}">${nf(t.last, 2)}</b><small>${lab}</small></span>`;
   }).join("");
-  const [paused, why] = isPaused(S, now); $("reset-hint").textContent = paused || S.stopped ? why : "";
+  const stWhy = status()[2];
+  $("reset-hint").textContent = stWhy || "";
   feedCount();
   drawChart();
 }
@@ -205,7 +217,39 @@ $("reset").addEventListener("click", () => {
 });
 window.addEventListener("storage", (e) => { if (e.key === KEY && !M.leader) { readOther(); renderAll(); } });
 
+// ---------- REST-Fallback (wenn der WebSocket nichts liefert) ----------
+async function restFallback() {
+  try {
+    const r = await fetch("https://api.kraken.com/0/public/Ticker?pair=XBTEUR,ETHEUR");
+    const j = await r.json();
+    if ((j.error || []).length) return;
+    const name = { XXBTZEUR: "BTC/EUR", XETHZEUR: "ETH/EUR", XBTEUR: "BTC/EUR", ETHEUR: "ETH/EUR" };
+    const now = Date.now();
+    for (const [k, v] of Object.entries(j.result || {})) {
+      const symbol = name[k]; if (!symbol) continue;
+      const cur = M.tick[symbol];
+      if (cur && cur.rx && now - cur.rx < 8000) continue;
+      const last = +v.c[0], open = +v.o;
+      onTicker({
+        symbol, bid: +v.b[0], ask: +v.a[0], last,
+        volume: +v.v[1], vwap: +v.p[1], low: +v.l[1], high: +v.h[1],
+        change: last - open, change_pct: open ? ((last - open) / open) * 100 : 0,
+      });
+    }
+    M.restLast = Date.now();
+  } catch { /* offline: nächster Versuch in 5 s */ }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  M.resumeAt = Date.now();
+  restFallback().then(() => scalperTick());
+  renderAll();
+});
+
 // ---------- Start ----------
 syncFeed(); first = false; renderAll(); connect();
+restFallback().then(() => scalperTick());
+setInterval(restFallback, CFG.POLL_MS);
 setInterval(scalperTick, CFG.POLL_MS);
 setInterval(renderAll, 1000);
